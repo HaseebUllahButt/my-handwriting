@@ -734,7 +734,7 @@ def parse_samples(value):
 
 # ---------------------------------------------------------------- extract
 
-def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR, even=True):
+def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR, even=False):
     """Cut out the letters named in mapping ({char: marks}); mapping None = work_dir/letters.json.
 
     Writes into letters_dir: U+XXXX_k.png (grey: white = ink), glyphs.json, check.png,
@@ -821,8 +821,8 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR, ev
         alpha = np.clip(dark[y0:y1, x0:x1] / level, 0, 1)
         alpha[~keep] = 0
         alphas.append((c, (x0, y0, x1, y1), alpha))
-    if even:
-        alphas = even_strokes(alphas, size_fits(alphas))
+    fits = size_fits(alphas)
+    alphas = even_strokes(alphas, fits) if even else tidy(alphas, fits)
     for c, (x0, y0, x1, y1), alpha in alphas:
         a8 = Image.fromarray((alpha * 255).astype(np.uint8), "L")
         k = len(glyphs.get(c["ch"], [])) + 1
@@ -959,6 +959,25 @@ def size_fits(alphas):
         h = heights[c["ch"]][k]
         fits.append(min(1.25, max(0.8, target[c["ch"]] / h)) if c["ch"] in target else 1.0)
     return fits
+
+
+def tidy(alphas, fits):
+    """Keep the real pen strokes. Drop loose specks, and scale each letter to its fitted height."""
+    out = []
+    for (c, (x0, y0, x1, y1), alpha), f in zip(alphas, fits):
+        lab, comps = label(alpha > 0.25)
+        total = sum(k["area"] for k in comps) or 1
+        small_ok = 2 if c["ch"] in "ij!?;:" else max(0.015 * total, 6)
+        drop = [k["ids"][0] for k in comps if k["area"] < small_ok]
+        if drop:
+            alpha = alpha * ~grow(np.isin(lab, drop), 3)
+        h0, w0 = alpha.shape
+        h, w = max(1, round(h0 * f)), max(1, round(w0 * f))
+        if f != 1.0:
+            im = Image.fromarray((alpha * 255).astype(np.uint8)).resize((w, h), Image.LANCZOS)
+            alpha = np.asarray(im, np.float32) / 255
+        out.append((c, (x0, y1 - h, x0 + w, y1), alpha))      # keep the bottom in place
+    return out
 
 
 def even_strokes(alphas, fits=None):
@@ -1431,7 +1450,7 @@ def cmd_find(args):
 
 def cmd_extract(args):
     mapping = json.loads(Path(args.letters).read_text()) if args.letters else None
-    r = extract_letters(args.work, mapping, args.out)
+    r = extract_letters(args.work, mapping, args.out, args.even)
     out = Path(args.out)
     say(f"Saved {sum(len(v) for v in r['glyphs'].values())} letters to {out}")
     say(f"Check: {out / 'check.png'}")
@@ -1477,6 +1496,7 @@ def main():
     e.add_argument("--work", default=str(WORK_DIR), help=f"folder made by find (default: {WORK_DIR})")
     e.add_argument("--letters", help="letters file (default: <work>/letters.json)")
     e.add_argument("--out", default=str(LETTERS_DIR), help=f"where to save the letters (default: {LETTERS_DIR})")
+    e.add_argument("--even", action="store_true", help="redraw every letter with one even pen line")
     e.set_defaults(func=cmd_extract)
 
     a = sub.add_parser("auto", help="find + extract, using the guess")
