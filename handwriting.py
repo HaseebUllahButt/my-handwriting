@@ -734,7 +734,7 @@ def parse_samples(value):
 
 # ---------------------------------------------------------------- extract
 
-def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
+def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR, even=True):
     """Cut out the letters named in mapping ({char: marks}); mapping None = work_dir/letters.json.
 
     Writes into letters_dir: U+XXXX_k.png (grey: white = ink), glyphs.json, check.png,
@@ -810,6 +810,7 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
         old.unlink()
     pad = 2
     glyphs = {}
+    alphas = []
     for c in cuts:
         x0, y0, x1, y1 = c["box"]
         x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
@@ -819,6 +820,10 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
         level = max(0.5 * full, float(np.percentile(own, 85))) if own.size else full
         alpha = np.clip(dark[y0:y1, x0:x1] / level, 0, 1)
         alpha[~keep] = 0
+        alphas.append((c, (x0, y0, x1, y1), alpha))
+    if even:
+        alphas = even_strokes(alphas, size_fits(alphas))
+    for c, (x0, y0, x1, y1), alpha in alphas:
         a8 = Image.fromarray((alpha * 255).astype(np.uint8), "L")
         k = len(glyphs.get(c["ch"], [])) + 1
         name = f"U+{ord(c['ch']):04X}_{k}.png"
@@ -853,6 +858,160 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
     make_sheet(out, meta)
     missing = [c for c in ALPHABET if c not in glyphs]
     return {"glyphs": {ch: [g["file"] for g in gs] for ch, gs in glyphs.items()}, "missing": missing, "ink": ink}
+
+
+def thin(mask):
+    """One-pixel centre lines of the strokes (Zhang-Suen thinning)."""
+    img = mask.astype(np.uint8)
+    while True:
+        changed = False
+        for step in (0, 1):
+            P = np.pad(img, 1)
+            p2, p3, p4 = P[:-2, 1:-1], P[:-2, 2:], P[1:-1, 2:]
+            p5, p6, p7 = P[2:, 2:], P[2:, 1:-1], P[2:, :-2]
+            p8, p9 = P[1:-1, :-2], P[:-2, :-2]
+            ring = [p2, p3, p4, p5, p6, p7, p8, p9, p2]
+            b = sum(ring[:8])
+            a = sum(((ring[i] == 0) & (ring[i + 1] == 1)).astype(np.uint8) for i in range(8))
+            if step == 0:
+                c = (p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)
+            else:
+                c = (p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0)
+            m = (img == 1) & (b >= 2) & (b <= 6) & (a == 1) & c
+            if m.any():
+                img[m] = 0
+                changed = True
+        if not changed:
+            return img.astype(bool)
+
+
+def neighbours(m):
+    P = np.pad(m.astype(np.uint8), 1)
+    return sum(P[1 + dy:P.shape[0] - 1 + dy, 1 + dx:P.shape[1] - 1 + dx]
+               for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx)
+
+
+def prune(skel, length):
+    """Cut short side branches (spurs): a branch from a loose end to a crossing, shorter than length.
+    Lines that do not touch a crossing (a bar, a dot) stay whole."""
+    s = skel.copy()
+    nb = neighbours(s)
+    h, w = s.shape
+    for y, x in zip(*np.nonzero(s & (nb == 1))):
+        path, cy, cx, prev = [(y, x)], y, x, None
+        while len(path) <= length:
+            nxt = [(cy + dy, cx + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                   if (dy or dx) and 0 <= cy + dy < h and 0 <= cx + dx < w and s[cy + dy, cx + dx]
+                   and (cy + dy, cx + dx) != prev and (cy + dy, cx + dx) not in path]
+            if len(nxt) != 1:
+                break
+            prev = (cy, cx)
+            cy, cx = nxt[0]
+            if nb[cy, cx] >= 3:                 # reached a crossing: this was a spur
+                for py, px in path:
+                    s[py, px] = False
+                break
+            path.append((cy, cx))
+    return s
+
+
+def bridge(skel, reach):
+    """Join a loose stroke end to a nearby stroke of another piece (a break in the pen line)."""
+    lab, comps = label(skel)
+    if len(comps) < 2:
+        return skel
+    ends = np.argwhere(skel & (neighbours(skel) <= 1))
+    pts = np.argwhere(skel)
+    ids = lab[pts[:, 0], pts[:, 1]]
+    im = Image.fromarray(skel.astype(np.uint8) * 255)
+    d = ImageDraw.Draw(im)
+    for y, x in ends:
+        other = ids != lab[y, x]
+        if not other.any():
+            continue
+        dist = np.hypot(pts[other, 0] - y, pts[other, 1] - x)
+        k = int(np.argmin(dist))
+        if dist[k] <= reach:
+            ty, tx = pts[other][k]
+            d.line([int(x), int(y), int(tx), int(ty)], fill=255, width=1)
+    return thin(np.asarray(im) > 0)
+
+
+FIT_GROUPS = ["ABCDEFGHIKLMNOPRSTUVWXYZ", "acemnorsuvwxz", "bdhkl", "0123456789"]
+
+
+def size_fits(alphas):
+    """A scale for each letter so letters of one kind are the same height (all capitals, all of a c e m n o ...)."""
+    heights = {}
+    for c, (x0, y0, x1, y1), alpha in alphas:
+        rows = np.nonzero(alpha.max(axis=1) > 0.3)[0]
+        heights.setdefault(c["ch"], []).append(float(rows[-1] - rows[0] + 1) if rows.size else float(y1 - y0))
+    target = {}
+    for group in FIT_GROUPS:
+        hs = [h for ch in group for h in heights.get(ch, [])]
+        if len(hs) >= 3:
+            for ch in group:
+                target[ch] = float(np.median(hs))
+    fits, seen = [], {}
+    for c, box, alpha in alphas:
+        k = seen.get(c["ch"], 0)
+        seen[c["ch"]] = k + 1
+        h = heights[c["ch"]][k]
+        fits.append(min(1.25, max(0.8, target[c["ch"]] / h)) if c["ch"] in target else 1.0)
+    return fits
+
+
+def even_strokes(alphas, fits=None):
+    """Redraw every letter with the same even pen line, at its fitted size. Drops loose specks."""
+    fits = fits or [1.0] * len(alphas)
+    masks = []
+    for c, box, alpha in alphas:
+        soft = Image.fromarray((alpha * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0))
+        soft = soft.point(lambda v: 255 if v > 45 else 0)
+        m = np.asarray(soft) > 0
+        lab, comps = label(m)
+        total = sum(k["area"] for k in comps) or 1
+        small_ok = 2 if c["ch"] in "ij!?;:" else max(0.015 * total, 6)       # keep the dots of i and j
+        keep_ids = [k["ids"][0] for k in comps if k["area"] >= small_ok]       # drop loose specks
+        masks.append(np.isin(lab, keep_ids))
+    skels = [thin(m) for m in masks]
+    widths = [m.sum() / max(1, s.sum()) for m, s in zip(masks, skels) if s.sum() > 5]
+    width = float(np.median(widths)) if widths else 3.0
+    radius = max(1.0, 0.7 * width / 2)
+    out = []
+    up = 4                                  # draw big, then shrink, for smooth edges
+    r = radius * up
+    disk = [(dy, dx) for dy in range(-int(r), int(r) + 1) for dx in range(-int(r), int(r) + 1)
+            if dy * dy + dx * dx <= r * r]
+    for (c, box, alpha), skel, f in zip(alphas, skels, fits):
+        skel = prune(skel, max(2, int(round(radius * 1.5))))
+        if c["ch"] not in "ij!?;:":
+            skel = bridge(skel, 4 * radius + 2)
+        h0, w0 = skel.shape
+        h, w = max(1, round(h0 * f)), max(1, round(w0 * f))
+        big = np.zeros((h * up, w * up), bool)
+        ys, xs = np.nonzero(skel)
+        big[np.minimum(h * up - 1, (ys * f * up + up // 2).astype(int)),
+            np.minimum(w * up - 1, (xs * f * up + up // 2).astype(int))] = True
+        # join the dots of the centre line into a line on the big canvas
+        im = Image.fromarray(big.astype(np.uint8) * 255)
+        d = ImageDraw.Draw(im)
+        pts = set(zip(ys.tolist(), xs.tolist()))
+        for y, x in pts:
+            for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+                if (y + dy, x + dx) in pts:
+                    d.line([x * f * up + up // 2, y * f * up + up // 2,
+                            (x + dx) * f * up + up // 2, (y + dy) * f * up + up // 2], fill=255, width=1)
+        line = np.asarray(im) > 0
+        pen = np.zeros_like(line)
+        H, W = line.shape
+        for dy, dx in disk:
+            src = line[max(0, -dy):H - max(0, dy), max(0, -dx):W - max(0, dx)]
+            pen[max(0, dy):H - max(0, -dy), max(0, dx):W - max(0, -dx)] |= src
+        small = Image.fromarray(pen.astype(np.uint8) * 255).resize((w, h), Image.LANCZOS)
+        x0, y0, x1, y1 = box
+        out.append((c, (x0, y1 - h, x0 + w, y1), np.asarray(small, np.float32) / 255))    # keep the bottom in place
+    return out
 
 
 def auto(image_path, work_dir=WORK_DIR, letters_dir=LETTERS_DIR, chars=ALPHABET):
