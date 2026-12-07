@@ -25,7 +25,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 WORK_MAX = 3000            # longest side of the page while we work on it
 WORK_MIN = 2400            # small photos are enlarged to this, for smoother letters
@@ -1153,7 +1153,7 @@ def pen_width(meta, scale):
 
 
 def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="plain", mess=1.0,
-                 seed=None, letter_space=0.18, word_space=1.0, line_spacing=3.4, dpi=200):
+                 seed=None, letter_space=0.08, word_space=1.0, line_spacing=3.4, dpi=200):
     """Write text in the saved handwriting. Returns (pages, missing): A4 RGBA images, and characters
     that had no handwriting (drawn in a plain font)."""
     meta = load_glyphs(letters_dir)
@@ -1217,20 +1217,24 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
     fallback_font = ImageFont.load_default(size=max(10, int(cap_px / 0.73 * 0.9)))   # as tall as a capital
     sw = pen_width(meta, scale)
     marks_cache = {}
-    pages = []
-    rule = max(1, dpi // 100)
+    papers, inks = [], []
+    nprng = np.random.default_rng(rng.randrange(1 << 30))
 
     def new_page():
-        p = Image.new("RGBA", (page_w, page_h), (0, 0, 0, 0) if paper == "clear" else (255, 255, 255, 255))
-        if paper == "lined":
-            d = ImageDraw.Draw(p)
-            y = margin_t + xh * 1.6
-            while y < page_h - margin_b + 1:
-                d.line([0, y, page_w, y], fill=(170, 200, 230, 255), width=rule)
-                y += line_gap
-            d.line([margin_l - xh * 0.8, 0, margin_l - xh * 0.8, page_h], fill=(230, 150, 150, 255), width=rule)
-        pages.append(p)
-        return p
+        papers.append(make_paper(page_w, page_h, paper, margin_t + xh * 1.6, line_gap, margin_l - xh * 0.8,
+                                 page_h - margin_b, nprng, dpi))
+        inks.append(Image.new("L", (page_w, page_h), 0))
+        return inks[-1]
+
+    def put(layer, a, left, top):
+        """Add ink to the page's ink layer (overlapping strokes do not get darker than one stroke)."""
+        left, top = int(round(left)), int(round(top))
+        x0, y0 = max(0, left), max(0, top)
+        x1, y1 = min(layer.width, left + a.width), min(layer.height, top + a.height)
+        if x1 <= x0 or y1 <= y0:
+            return
+        part = a.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+        layer.paste(ImageChops.lighter(layer.crop((x0, y0, x1, y1)), part), (x0, y0))
 
     page = new_page()
     base = margin_t + xh * 1.6
@@ -1238,21 +1242,23 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
         if base > page_h - margin_b:
             page = new_page()
             base = margin_t + xh * 1.6
-        wob = Wobble(rng, xh * 0.08 * v)
-        slope = math.tan(math.radians(rng.uniform(-0.6, 0.6) * v))
-        x = margin_l + rng.uniform(0, xh * 0.25) * v
+        wob = Wobble(rng, xh * 0.1 * v)
+        slope = math.tan(math.radians(rng.uniform(-0.7, 0.7) * v))
+        x = margin_l + rng.uniform(0, xh * 0.3) * v
         start_x = x
         for wi, w in enumerate(words):
             if wi:
-                x += word_gap * (1 + rng.uniform(-0.15, 0.15) * v)
+                x += word_gap * (1 + rng.uniform(-0.2, 0.2) * v)
+            word_lift = rng.uniform(-0.05, 0.05) * xh * v        # a word sits a bit high or low
+            word_size = 1 + rng.uniform(-0.03, 0.03) * v
             for c in w:
-                y_line = base + wob(x) + (x - start_x) * slope
+                y_line = base + wob(x) + (x - start_x) * slope + word_lift
                 gs = glyphs.get(c)
                 if not gs and c in PEN_MARKS:
                     if c not in marks_cache:
                         marks_cache[c] = pen_mark(c, xh, sw)
                     part, above = marks_cache[c]
-                    page.alpha_composite(colored(part, ink), (max(0, round(x)), max(0, round(y_line - above))))
+                    put(page, part, x, y_line - above)
                     x += part.width + letter_gap * 1.2
                     continue
                 if not gs:
@@ -1261,29 +1267,31 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
                     bb = tmp.getbbox()
                     if bb:
                         part = tmp.crop(bb)
-                        page.alpha_composite(colored(part, ink),
-                                             (max(0, int(x)), max(0, int(y_line - (xh * 3.5 - bb[1])))))
+                        put(page, part, x, y_line - (xh * 3.5 - bb[1]))
                         x += part.width + letter_gap
                     else:
                         x += xh * 0.5
                     continue
                 g = rng.choice(gs)
-                s = scale * borrowed.get(c, 1) * (1 + rng.uniform(-0.04, 0.04) * v)
+                s = scale * borrowed.get(c, 1) * word_size * (1 + rng.uniform(-0.04, 0.04) * v)
                 a = g["img"].resize((max(1, round(g["img"].width * s)), max(1, round(g["img"].height * s))),
                                     Image.LANCZOS)
-                angle = rng.uniform(-2.0, 2.0) * v
                 w0, h0 = a.size
+                a, off, sy = vary(a, rng, v)                   # no two copies of a letter look the same
+                angle = rng.uniform(-2.0, 2.0) * v
+                h1 = a.height
                 if angle:
                     a = a.rotate(angle, resample=Image.BICUBIC, expand=True)
                 if v:
-                    a = a.point(lambda p, k=rng.uniform(0.82, 1.0): int(p * k))
-                below = g["below_base"] * s + rng.uniform(-0.04, 0.04) * xh * v
-                top = y_line + below - h0 - (a.height - h0) / 2
-                left = x - (a.width - w0) / 2
-                page.alpha_composite(colored(a, ink), (max(0, round(left)), max(0, round(top))))
-                x += w0 + letter_gap * (1 + rng.uniform(-0.3, 0.3) * v)
+                    a = a.point(lambda p, k=rng.uniform(0.8, 1.0): int(p * k))      # pen pressure
+                below = g["below_base"] * s * sy + rng.uniform(-0.04, 0.04) * xh * v
+                top = y_line + below - h1 - (a.height - h1) / 2
+                left = x - off - (a.width - w0) / 2 + (a.width - w0) / 2 * 0
+                put(page, a, left, top)
+                x += w0 + letter_gap * (1 + rng.uniform(-0.6, 0.6) * v)
         base += line_gap
 
+    pages = [finish_page(pp, ii, ink, paper, nprng) for pp, ii in zip(papers, inks)]
     if paper == "clear":
         pad = int(xh)
         cropped = []
@@ -1295,6 +1303,87 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
             cropped.append(p)
         pages = cropped
     return pages, missing
+
+
+def vary(a, rng, v):
+    """Bend, slant and stretch one copy of a letter a little. Returns (image, left shift of the foot, y scale)."""
+    if not v:
+        return a, 0.0, 1.0
+    w, h = a.size
+    sx = 1 + rng.uniform(-0.06, 0.06) * v
+    sy = 1 + rng.uniform(-0.04, 0.04) * v
+    shear = rng.uniform(-0.08, 0.08) * v
+    H2 = max(1, round(h * sy))
+    W2 = max(1, round(w * sx + abs(shear) * H2))
+    off = -shear * H2 if shear < 0 else 0.0
+    a = a.transform((W2, H2), Image.AFFINE,
+                    (1 / sx, shear / sx, -(off + shear * H2) / sx, 0, 1 / sy, 0), Image.BICUBIC)
+    # a soft bend: move the corners of a 3 x 3 grid a little
+    n, amp = 3, 0.035 * max(W2, H2) * v
+    pts = [[(j * W2 / n + rng.gauss(0, amp), i * H2 / n + rng.gauss(0, amp)) if 0 < i < n or 0 < j < n
+            else (j * W2 / n, i * H2 / n) for j in range(n + 1)] for i in range(n + 1)]
+    mesh = []
+    for i in range(n):
+        for j in range(n):
+            box = (round(j * W2 / n), round(i * H2 / n), round((j + 1) * W2 / n), round((i + 1) * H2 / n))
+            q = pts[i][j] + pts[i + 1][j] + pts[i + 1][j + 1] + pts[i][j + 1]
+            mesh.append((box, q))
+    return a.transform((W2, H2), Image.MESH, mesh, Image.BICUBIC), off, sy
+
+
+def smooth_noise(rng, h, w, cell):
+    """Soft random field, 0..1."""
+    small = rng.random((h // cell + 2, w // cell + 2)).astype(np.float32)
+    im = Image.fromarray((small * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC)
+    return np.asarray(im, np.float32) / 255
+
+
+def make_paper(w, h, kind, first_rule, gap, margin_x, last_rule, rng, dpi):
+    """Off-white paper with a little texture; lined paper gets slightly uneven printed lines."""
+    if kind == "clear":
+        return None
+    tone = 1 + 0.012 * (smooth_noise(rng, h, w, 160) - 0.5) + 0.008 * rng.standard_normal((h, w)).astype(np.float32)
+    paper = np.empty((h, w, 3), np.float32)
+    for i, c in enumerate((249, 247, 242)):
+        paper[..., i] = c * tone
+    if kind == "lined":
+        rules = Image.new("L", (w, h), 0)
+        d = ImageDraw.Draw(rules)
+        lw = max(1, round(dpi / 110))
+        y = first_rule
+        while y < last_rule + 1:
+            d.line([0, y, w, y], fill=200, width=lw)
+            y += gap
+        r = np.asarray(rules.filter(ImageFilter.GaussianBlur(0.5)), np.float32) / 255
+        r *= 0.75 + 0.25 * smooth_noise(rng, h, w, 40)
+        for i, c in enumerate((150, 180, 222)):
+            paper[..., i] *= 1 - r * (1 - c / 255)
+        m = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(m).line([margin_x, 0, margin_x, h], fill=190, width=lw)
+        m = np.asarray(m.filter(ImageFilter.GaussianBlur(0.5)), np.float32) / 255
+        for i, c in enumerate((226, 130, 130)):
+            paper[..., i] *= 1 - m * (1 - c / 255)
+    return paper
+
+
+def finish_page(paper, ink_layer, ink, kind, rng):
+    """Put the ink on the paper like a ballpoint pen: uneven darkness, grain, soft edges."""
+    a = np.asarray(ink_layer.filter(ImageFilter.GaussianBlur(0.45)), np.float32) / 255
+    h, w = a.shape
+    flow = 0.72 + 0.28 * smooth_noise(rng, h, w, 18)                    # the pen gives more or less ink
+    grain = rng.standard_normal((h, w)).astype(np.float32)
+    grain = np.asarray(Image.fromarray(np.clip(128 + 40 * grain, 0, 255).astype(np.uint8))
+                       .filter(ImageFilter.GaussianBlur(0.6)), np.float32) / 128 - 1
+    a = np.clip(a * flow * (1 + 0.18 * grain), 0, 1)
+    if kind == "clear":
+        out = np.zeros((h, w, 4), np.uint8)
+        out[..., :3] = ink
+        out[..., 3] = (a * 255).astype(np.uint8)
+        return Image.fromarray(out, "RGBA")
+    out = paper.copy()
+    for i, c in enumerate(ink):
+        out[..., i] *= 1 - a * (1 - c / 255)                             # ink soaks into the paper
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
 
 
 def save_pages(pages, out_path, paper="plain", dpi=200):
@@ -1406,7 +1495,7 @@ def main():
     w.add_argument("--ink", help="blue, black, pencil, red or #rrggbb (default: your pen)")
     w.add_argument("--paper", choices=["plain", "lined", "clear"], default="plain")
     w.add_argument("--mess", type=float, default=1.0, help="0 = very neat, 1 = normal, 2 = messy")
-    w.add_argument("--letter-space", type=float, default=0.18, help="gap between letters, in letter heights")
+    w.add_argument("--letter-space", type=float, default=0.08, help="gap between letters, in letter heights")
     w.add_argument("--word-space", type=float, default=1.0, help="gap between words, in letter heights")
     w.add_argument("--line-spacing", type=float, default=3.4, help="distance between lines, in letter heights")
     w.add_argument("--seed", type=int, default=None, help="same number = same page every time")
