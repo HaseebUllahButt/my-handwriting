@@ -759,9 +759,19 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
             raise HandwritingError(f"{ch!r} is not one character.")
         for sample in parse_samples(value):
             if isinstance(sample, dict):
-                x, y, w, h = sample["box"]
                 region = np.zeros(labels.shape, bool)
-                region[y:y + h, x:x + w] = labels[y:y + h, x:x + w] > 0
+                if "marks" in sample:
+                    parts = [p for k in sample["marks"] for p in by_n[k]["parts"]] if all(
+                        k in by_n for k in sample["marks"]) else None
+                    if parts is None:
+                        raise HandwritingError(f"Letter {ch}: a mark number does not exist.")
+                    region |= np.isin(labels, parts)
+                if "box" in sample:
+                    x, y, w, h = sample["box"]
+                    region[y:y + h, x:x + w] |= labels[y:y + h, x:x + w] > 0
+                if "ink_box" in sample:      # all ink in the box, printed line included
+                    x, y, w, h = sample["ink_box"]
+                    region[y:y + h, x:x + w] |= dark[y:y + h, x:x + w] > max(10.0, 5 * float(np.median(dark)) + 4)
             else:
                 nums = [sample] if isinstance(sample, int) else sample
                 if not nums:
@@ -1043,7 +1053,9 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
             cur_w += (word_gap if cur_w else 0) + ww
         lines.append(cur)
 
-    fallback_font = ImageFont.load_default(size=max(10, int(xh * 1.4)))
+    caps_h = [g["img"].height for ch in "BDEHKLMNPRTUVWXZ" for g in meta["glyphs"].get(ch, [])]
+    cap_px = float(np.median(caps_h)) * scale if caps_h else xh * 1.45
+    fallback_font = ImageFont.load_default(size=max(10, int(cap_px / 0.73 * 0.9)))   # as tall as a capital
     sw = pen_width(meta, scale)
     marks_cache = {}
     pages = []
@@ -1085,13 +1097,13 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
                     x += part.width + letter_gap * 1.2
                     continue
                 if not gs:
-                    tmp = Image.new("L", (int(xh * 2), int(xh * 3)), 0)
-                    ImageDraw.Draw(tmp).text((0, int(xh * 2)), c, fill=255, font=fallback_font, anchor="ls")
+                    tmp = Image.new("L", (int(xh * 4), int(xh * 5)), 0)
+                    ImageDraw.Draw(tmp).text((0, int(xh * 3.5)), c, fill=255, font=fallback_font, anchor="ls")
                     bb = tmp.getbbox()
                     if bb:
                         part = tmp.crop(bb)
                         page.alpha_composite(colored(part, ink),
-                                             (max(0, int(x)), max(0, int(y_line - (xh * 2 - bb[1])))))
+                                             (max(0, int(x)), max(0, int(y_line - (xh * 3.5 - bb[1])))))
                         x += part.width + letter_gap
                     else:
                         x += xh * 0.5

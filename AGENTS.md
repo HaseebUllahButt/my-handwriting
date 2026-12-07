@@ -51,6 +51,7 @@ Then **look at the result yourself** before you go on:
    - Put every piece of the letter in the list (a dot, a separate bar).
    - Leave out marks that are not letters (smudges, bits of printed line, a letter written twice).
    - Two copies of a letter: `"e": [[34], [60]]`. The writer picks one at random each time.
+   - A stroke that lies on a printed line is removed with the line (for example the bottom bar of `E`). Add it back with a box in page pixels (`work/marks.json` has every box): `"E": {"marks": [26], "ink_box": [390, 776, 43, 12]}` takes all ink in that box, printed line included. Keep the box tight around the stroke.
    - Digits and punctuation work the same way, if the person wrote them.
 5. Cut the letters again and check `check.png` again:
    ```
