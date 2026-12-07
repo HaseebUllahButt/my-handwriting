@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+if command -v uv >/dev/null 2>&1; then
+    uv_bin=uv
+elif [ -x "$HOME/.local/bin/uv" ]; then
+    uv_bin="$HOME/.local/bin/uv"
+else
+    printf '%s\n' 'Install uv first:' 'curl -fsSL https://astral.sh/uv/install.sh | sh' >&2
+    exit 1
+fi
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$uv_bin" run "$here/handwriting.py" "$@"

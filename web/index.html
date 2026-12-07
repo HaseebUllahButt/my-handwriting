@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>My Handwriting</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="wordmark"><span class="notebook-mark" aria-hidden="true"></span>My Handwriting</div>
+      <button id="header-action" class="text-button" type="button" hidden></button>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="notebook">
+      <p id="starting" role="status">Opening My Handwriting…</p>
+      <div id="startup-error" hidden>
+        <p id="startup-message" class="error" role="alert"></p>
+        <button id="retry" class="button secondary" type="button">Try again</button>
+      </div>
+
+      <section id="alphabet" aria-labelledby="alphabet-title" hidden>
+        <div class="alphabet-layout">
+          <div>
+            <h1 id="alphabet-title" tabindex="-1">Your alphabet</h1>
+            <div class="dropzone" id="dropzone">
+              <div class="upload-mark" aria-hidden="true">↑</div>
+              <button class="button primary" id="choose-photo" type="button">Choose a photo</button>
+              <p id="drop-hint">or drop or paste it here</p>
+              <p id="photo-progress" role="status" hidden>Reading your letters…</p>
+              <input id="photo-input" type="file" accept="image/*" hidden>
+            </div>
+            <p class="error" id="photo-error" role="alert" hidden></p>
+          </div>
+          <aside aria-labelledby="guide-title">
+            <h2 id="guide-title">Photo guide</h2>
+            <figure class="guide-good">
+              <img src="/guide/good.jpg" width="900" height="506" alt="Separate uppercase and lowercase letters in rows on plain paper, photographed from above.">
+              <figcaption><strong>Good photo</strong><span>Plain paper, dark pen, even light</span></figcaption>
+            </figure>
+            <h3>Avoid</h3>
+            <div class="guide-avoid">
+              <figure>
+                <img src="/guide/joined.jpg" width="400" height="192" alt="">
+                <figcaption>Letters touching</figcaption>
+              </figure>
+              <figure>
+                <img src="/guide/ruled.jpg" width="400" height="192" alt="">
+                <figcaption>Letters on lines</figcaption>
+              </figure>
+              <figure>
+                <img src="/guide/shadow.jpg" width="400" height="192" alt="">
+                <figcaption>Shadows or blur</figcaption>
+              </figure>
+              <figure>
+                <img src="/guide/faint.jpg" width="400" height="192" alt="">
+                <figcaption>Faint pencil</figcaption>
+              </figure>
+            </div>
+            <p class="guide-note">Use the original photo. Chat apps can make it smaller.</p>
+          </aside>
+        </div>
+      </section>
+
+      <section id="check" aria-labelledby="check-title" hidden>
+        <h1 id="check-title" tabindex="-1">Check your letters</h1>
+        <p class="intro">Select a letter to fix it.</p>
+        <ul id="warnings" class="warnings" hidden></ul>
+        <div id="check-layout" class="check-layout">
+          <div>
+            <div id="letter-grid" class="alphabet-grid"></div>
+            <button id="accept-letters" class="button primary" type="button">Looks good</button>
+          </div>
+          <section id="editor" class="editor card" aria-labelledby="editor-title" hidden>
+            <h2 id="editor-title" tabindex="-1"></h2>
+            <p class="intro">Select boxes to add or remove them.</p>
+            <div id="photo-map">
+              <div id="photo-zoom">
+                <img id="editor-photo" alt="Your alphabet photo">
+                <div id="mark-overlay"></div>
+              </div>
+            </div>
+            <p id="editor-error" class="error" role="alert" hidden></p>
+            <button id="save-letter" class="button primary" type="button">Done</button>
+          </section>
+        </div>
+      </section>
+
+      <section id="write" aria-labelledby="write-title" hidden>
+        <h1 id="write-title" tabindex="-1">Write</h1>
+        <form id="write-form">
+          <label for="writing">Your text</label>
+          <textarea id="writing" name="text" class="writing-sheet" rows="7" placeholder="Paste or type your text here…" required></textarea>
+          <div class="settings">
+            <label for="ink">Ink
+              <select id="ink" name="ink">
+                <option value="">Your pen</option>
+                <option value="blue">Blue</option>
+                <option value="black">Black</option>
+              </select>
+            </label>
+            <label for="paper">Paper
+              <select id="paper" name="paper">
+                <option value="plain">Plain</option>
+                <option value="lined">Lined</option>
+                <option value="transparent">See-through</option>
+              </select>
+            </label>
+            <label for="size">Size
+              <select id="size" name="size">
+                <option value="2.6">Small</option>
+                <option value="3.2" selected>Medium</option>
+                <option value="4.0">Large</option>
+              </select>
+            </label>
+            <div class="mess-control">
+              <input id="mess" name="mess" type="range" min="0" max="2" step="0.1" value="1" aria-label="Handwriting variation, from neat to messy">
+              <div aria-hidden="true"><span>Neat</span><span>Messy</span></div>
+            </div>
+          </div>
+          <div class="button-row">
+            <button id="generate" class="button primary" type="submit">Generate</button>
+            <p id="write-progress" role="status" hidden>Writing your pages…</p>
+          </div>
+          <p id="write-error" class="error" role="alert" hidden></p>
+        </form>
+
+        <section id="result" aria-labelledby="result-title" hidden>
+          <div class="result-header">
+            <h2 id="result-title" tabindex="-1">Your pages</h2>
+            <div class="button-row">
+              <a id="png-download" class="button secondary" download="my-handwriting.png">Download PNG</a>
+              <a id="pdf-download" class="button secondary" download="my-handwriting.pdf">Download PDF</a>
+              <button id="variation" class="text-button" type="button">Try another variation</button>
+            </div>
+          </div>
+          <p id="plain-characters" hidden></p>
+          <div id="pages"></div>
+        </section>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
