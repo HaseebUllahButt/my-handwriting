@@ -36,6 +36,12 @@ uv run handwriting.py auto "PATH/TO/PHOTO.jpg"
 
 This finds the letters, guesses which mark is which letter (A–Z, a–z in writing order), and saves them in `~/.my-handwriting/letters/`.
 
+If the person also wrote the digits after the letters, list everything in writing order:
+
+```
+uv run handwriting.py auto "PATH/TO/PHOTO.jpg" --chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890"
+```
+
 Then **look at the result yourself** before you go on:
 
 1. Open `~/.my-handwriting/letters/check.png`. Each cell has the letter name in red and the cut-out letter on a blue line. Check every cell:

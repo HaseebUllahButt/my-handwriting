@@ -285,7 +285,7 @@ def group_lines(items, ref_h):
 
 # ---------------------------------------------------------------- find
 
-def find_marks(image_path, work_dir=WORK_DIR):
+def find_marks(image_path, work_dir=WORK_DIR, chars=ALPHABET):
     """Find every pen mark on the photo, number them, and guess which letter each one is.
 
     Writes into work_dir: page.jpg, labels.npy, marks.json, marks.png, rows/row_NN.png, letters.json (the guess).
@@ -376,7 +376,7 @@ def find_marks(image_path, work_dir=WORK_DIR):
         if m["kind"] == "letter" and h < 0.2 * ref_h and w > 2 * h:
             m["kind"] = "small"
     info = {"size": [img.width, img.height], "ref_h": round(ref_h, 1), "marks": marks}
-    info["mapping"], info["warnings"] = guess_letters(info, labels)
+    info["mapping"], info["warnings"] = guess_letters(info, labels, chars)
 
     img.save(work / "page.jpg", quality=92)
     np.save(work / "labels.npy", labels.astype(np.int32))
@@ -549,7 +549,7 @@ def guess_letters(info, labels=None, alphabet=ALPHABET):
             x1 = max(m["box"][0] + m["box"][2] for m in g); y1 = max(m["box"][1] + m["box"][3] for m in g)
             parts = [p for m in g for p in m["parts"]]
             sc = shape_scores(np.isin(labels[y0:y1, x0:x1], parts))
-            sc = {c: v for c, v in sc.items() if c.isalpha()}
+            sc = {c: v for c, v in sc.items() if c in alphabet}
             shape_cache[key] = (sc, max(sc.values()) if sc else 0.0)
         sc, top = shape_cache[key]
         if not sc:
@@ -855,9 +855,9 @@ def extract_letters(work_dir=WORK_DIR, mapping=None, letters_dir=LETTERS_DIR):
     return {"glyphs": {ch: [g["file"] for g in gs] for ch, gs in glyphs.items()}, "missing": missing, "ink": ink}
 
 
-def auto(image_path, work_dir=WORK_DIR, letters_dir=LETTERS_DIR):
+def auto(image_path, work_dir=WORK_DIR, letters_dir=LETTERS_DIR, chars=ALPHABET):
     """Read the photo and save the letters, using the program's own guess."""
-    info = find_marks(image_path, work_dir)
+    info = find_marks(image_path, work_dir, chars)
     result = extract_letters(work_dir, info["mapping"], letters_dir)
     return info, result
 
@@ -1171,7 +1171,7 @@ def say(text):
 
 
 def cmd_find(args):
-    info = find_marks(args.image, args.work)
+    info = find_marks(args.image, args.work, args.chars)
     work = Path(args.work)
     found = len(info["mapping"])
     say(f"Found {len(info['marks'])} marks. Guessed {found} of {len(ALPHABET)} letters.")
@@ -1192,7 +1192,7 @@ def cmd_extract(args):
 
 
 def cmd_auto(args):
-    info, r = auto(args.image, args.work, args.out)
+    info, r = auto(args.image, args.work, args.out, args.chars)
     out = Path(args.out)
     say(f"Saved {sum(len(v) for v in r['glyphs'].values())} letters to {out}")
     for w in info["warnings"]:
@@ -1221,6 +1221,8 @@ def main():
     f = sub.add_parser("find", help="number the pen marks on the photo and guess the letters")
     f.add_argument("image", help="photo or scan of the page")
     f.add_argument("--work", default=str(WORK_DIR), help=f"working folder (default: {WORK_DIR})")
+    f.add_argument("--chars", default=ALPHABET, help="the characters on the page, in writing order "
+                   "(default: A-Z a-z; add 1234567890 if you wrote digits after the letters)")
     f.set_defaults(func=cmd_find)
 
     e = sub.add_parser("extract", help="cut out the letters listed in letters.json")
@@ -1233,6 +1235,7 @@ def main():
     a.add_argument("image", help="photo or scan of the page")
     a.add_argument("--work", default=str(WORK_DIR))
     a.add_argument("--out", default=str(LETTERS_DIR))
+    a.add_argument("--chars", default=ALPHABET, help="the characters on the page, in writing order")
     a.set_defaults(func=cmd_auto)
 
     w = sub.add_parser("write", help="write text in the handwriting")
