@@ -937,13 +937,13 @@ def parse_color(text, fallback):
         raise HandwritingError(f"Unknown ink colour: {text}")
 
 
-PEN_MARKS = set(".,'\"-:;!?")
+PEN_MARKS = set(".,")
 
 
 def pen_mark(ch, xh, sw):
-    """Draw simple punctuation with a pen stroke: returns (L image, height above the baseline)."""
+    """Draw a full stop or comma with a pen stroke: returns (L image, height above the baseline)."""
     top = 1.6 * xh
-    w = int(xh * (0.6 if ch in "-\"?" else 0.35)) + int(2 * sw) + 4
+    w = int(xh * 0.35) + int(2 * sw) + 4
     h = int(top + 0.5 * xh) + 4
     im = Image.new("L", (w, h), 0)
     d = ImageDraw.Draw(im)
@@ -964,27 +964,6 @@ def pen_mark(ch, xh, sw):
     elif ch == ",":
         dot(x + 0.08 * xh, base - r)
         line(x + 0.08 * xh, base - r, x, base + 0.3 * xh)
-    elif ch == "'":
-        line(x + 0.05 * xh, base - 1.45 * xh, x, base - 1.05 * xh)
-    elif ch == '"':
-        line(x + 0.05 * xh, base - 1.45 * xh, x, base - 1.05 * xh)
-        line(x + 0.3 * xh, base - 1.45 * xh, x + 0.25 * xh, base - 1.05 * xh)
-    elif ch == "-":
-        line(x, base - 0.5 * xh, x + 0.45 * xh, base - 0.52 * xh)
-    elif ch == ":":
-        dot(x, base - r)
-        dot(x, base - 0.8 * xh)
-    elif ch == ";":
-        dot(x + 0.08 * xh, base - 0.8 * xh)
-        dot(x + 0.08 * xh, base - r)
-        line(x + 0.08 * xh, base - r, x, base + 0.3 * xh)
-    elif ch == "!":
-        line(x, base - 1.45 * xh, x, base - 0.45 * xh)
-        dot(x, base - r)
-    elif ch == "?":
-        d.arc([x, base - 1.5 * xh, x + 0.55 * xh, base - 0.85 * xh], 200, 450, fill=255, width=max(1, round(sw)))
-        line(x + 0.275 * xh, base - 0.85 * xh, x + 0.25 * xh, base - 0.5 * xh)
-        dot(x + 0.25 * xh, base - r)
     im = im.filter(ImageFilter.GaussianBlur(0.6))
     box = im.getbbox() or (0, 0, 1, 1)
     return im.crop(box), base - box[1]
