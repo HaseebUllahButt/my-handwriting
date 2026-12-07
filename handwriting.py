@@ -1080,25 +1080,6 @@ class Wobble:
         return sum(a * math.sin(f * x + p) for f, p, a in self.parts) / 2
 
 
-def load_glyphs(folder):
-    folder = Path(folder)
-    meta = json.loads((folder / GLYPH_FILE).read_text())
-    for ch, gs in meta["glyphs"].items():
-        for g in gs:
-            g["img"] = Image.open(folder / g["file"]).convert("L")
-    return meta
-
-
-def parse_color(text, fallback):
-    if not text:
-        return tuple(fallback)
-    named = {"blue": (28, 48, 120), "black": (25, 25, 30), "pencil": (90, 90, 95), "red": (170, 30, 35)}
-    if text in named:
-        return named[text]
-    t = text.lstrip("#")
-    return tuple(int(t[i:i + 2], 16) for i in (0, 2, 4))
-
-
 def load_glyphs(folder=LETTERS_DIR):
     folder = Path(folder)
     if not (folder / GLYPH_FILE).exists():
@@ -1106,7 +1087,9 @@ def load_glyphs(folder=LETTERS_DIR):
     meta = json.loads((folder / GLYPH_FILE).read_text())
     for ch, gs in meta["glyphs"].items():
         for g in gs:
-            g["img"] = Image.open(folder / g["file"]).convert("L")
+            # Sharper, thinner strokes: drop the soft halo a small photo leaves around the pen line.
+            g["img"] = Image.open(folder / g["file"]).convert("L").point(
+                lambda v: 0 if v < 40 else 255 if v > 165 else int((v - 40) * 255 / 125))
     return meta
 
 
@@ -1171,8 +1154,8 @@ def pen_width(meta, scale):
     return max(1.5, w * scale)
 
 
-def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="plain", mess=1.0,
-                 seed=None, letter_space=0.08, word_space=1.0, line_spacing=3.4, dpi=200):
+def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="plain", mess=0.6,
+                 seed=None, letter_space=0.03, word_space=0.9, line_spacing=3.4, dpi=200, slant=6.0):
     """Write text in the saved handwriting. Returns (pages, missing): A4 RGBA images, and characters
     that had no handwriting (drawn in a plain font)."""
     meta = load_glyphs(letters_dir)
@@ -1191,6 +1174,14 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
     letter_gap = xh * letter_space
     v = max(0.0, min(2.0, float(mess)))                          # 0 = neat, 1 = normal, 2 = messy
     glyphs = dict(meta["glyphs"])
+    # Capitals and digits about 1.5 times as tall as small letters, as in adult writing.
+    tall = {}
+    for group in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"):
+        hs = [g["img"].height for ch in group for g in glyphs.get(ch, [])]
+        if hs:
+            ratio = float(np.median(hs)) / meta["x_height"]
+            for ch in group:
+                tall[ch] = min(1.0, 1.5 / ratio) if ratio > 1.55 else 1.0
     # A missing capital or small letter borrows the other case, made bigger or smaller.
     borrowed = {}
     for ch in ALPHABET:
@@ -1203,7 +1194,7 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
 
     def width_of(c):
         g = glyphs.get(c)
-        return (g[0]["img"].width * scale * borrowed.get(c, 1) if g else xh * 0.6) + letter_gap
+        return (g[0]["img"].width * scale * borrowed.get(c, 1) * tall.get(c, 1.0) if g else xh * 0.6) + letter_gap
 
     lines = []
     for para in text.split("\n"):
@@ -1292,12 +1283,12 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
                         x += xh * 0.5
                     continue
                 g = rng.choice(gs)
-                s = scale * borrowed.get(c, 1) * word_size * (1 + rng.uniform(-0.04, 0.04) * v)
+                s = scale * borrowed.get(c, 1) * tall.get(c, 1.0) * word_size * (1 + rng.uniform(-0.04, 0.04) * v)
                 a = g["img"].resize((max(1, round(g["img"].width * s)), max(1, round(g["img"].height * s))),
                                     Image.LANCZOS)
                 w0, h0 = a.size
-                a, off, sy = vary(a, rng, v)                   # no two copies of a letter look the same
-                angle = rng.uniform(-2.0, 2.0) * v
+                a, off, sy = vary(a, rng, v, slant)            # no two copies of a letter look the same
+                angle = rng.uniform(-1.5, 1.5) * v
                 h1 = a.height
                 if angle:
                     a = a.rotate(angle, resample=Image.BICUBIC, expand=True)
@@ -1305,9 +1296,10 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
                     a = a.point(lambda p, k=rng.uniform(0.8, 1.0): int(p * k))      # pen pressure
                 below = g["below_base"] * s * sy + rng.uniform(-0.04, 0.04) * xh * v
                 top = y_line + below - h1 - (a.height - h1) / 2
-                left = x - off - (a.width - w0) / 2 + (a.width - w0) / 2 * 0
+                ink_box = a.point(lambda p: 255 if p > 60 else 0).getbbox() or (0, 0, a.width, a.height)
+                left = x - ink_box[0]                            # space letters by their ink, not their box
                 put(page, a, left, top)
-                x += w0 + letter_gap * (1 + rng.uniform(-0.6, 0.6) * v)
+                x = left + ink_box[2] + letter_gap * (1 + rng.uniform(-0.5, 0.5) * v) + xh * 0.12
         base += line_gap
 
     pages = [finish_page(pp, ii, ink, paper, nprng) for pp, ii in zip(papers, inks)]
@@ -1324,21 +1316,24 @@ def render_pages(letters_dir=LETTERS_DIR, text="", size=3.2, ink=None, paper="pl
     return pages, missing
 
 
-def vary(a, rng, v):
-    """Bend, slant and stretch one copy of a letter a little. Returns (image, left shift of the foot, y scale)."""
-    if not v:
+def vary(a, rng, v, slant=0.0):
+    """Slant the letter, then bend and stretch this copy a little.
+    Returns (image, left shift of the foot, y scale)."""
+    if not v and not slant:
         return a, 0.0, 1.0
     w, h = a.size
-    sx = 1 + rng.uniform(-0.06, 0.06) * v
-    sy = 1 + rng.uniform(-0.04, 0.04) * v
-    shear = rng.uniform(-0.08, 0.08) * v
+    sx = 1 + rng.uniform(-0.05, 0.05) * v
+    sy = 1 + rng.uniform(-0.03, 0.03) * v
+    shear = math.tan(math.radians(slant)) + rng.uniform(-0.05, 0.05) * v
     H2 = max(1, round(h * sy))
     W2 = max(1, round(w * sx + abs(shear) * H2))
     off = -shear * H2 if shear < 0 else 0.0
     a = a.transform((W2, H2), Image.AFFINE,
                     (1 / sx, shear / sx, -(off + shear * H2) / sx, 0, 1 / sy, 0), Image.BICUBIC)
+    if not v:
+        return a, off, sy
     # a soft bend: move the corners of a 3 x 3 grid a little
-    n, amp = 3, 0.035 * max(W2, H2) * v
+    n, amp = 3, 0.03 * max(W2, H2) * v
     pts = [[(j * W2 / n + rng.gauss(0, amp), i * H2 / n + rng.gauss(0, amp)) if 0 < i < n or 0 < j < n
             else (j * W2 / n, i * H2 / n) for j in range(n + 1)] for i in range(n + 1)]
     mesh = []
@@ -1472,7 +1467,7 @@ def cmd_write(args):
     if text is None:
         text = sys.stdin.read()
     pages, missing = render_pages(args.letters, text, size=args.size, ink=args.ink, paper=args.paper,
-                                  mess=args.mess, seed=args.seed, letter_space=args.letter_space,
+                                  mess=args.mess, seed=args.seed, letter_space=args.letter_space, slant=args.slant,
                                   word_space=args.word_space, line_spacing=args.line_spacing, dpi=args.dpi)
     out = Path(args.out) if args.out else downloads_dir() / f"handwriting-{time.strftime('%Y%m%d-%H%M%S')}.png"
     files = save_pages(pages, out, args.paper, args.dpi)
@@ -1514,9 +1509,10 @@ def main():
     w.add_argument("--size", type=float, default=3.2, help="height of small letters like 'a', in mm (default 3.2)")
     w.add_argument("--ink", help="blue, black, pencil, red or #rrggbb (default: your pen)")
     w.add_argument("--paper", choices=["plain", "lined", "clear"], default="plain")
-    w.add_argument("--mess", type=float, default=1.0, help="0 = very neat, 1 = normal, 2 = messy")
-    w.add_argument("--letter-space", type=float, default=0.08, help="gap between letters, in letter heights")
-    w.add_argument("--word-space", type=float, default=1.0, help="gap between words, in letter heights")
+    w.add_argument("--mess", type=float, default=0.6, help="0 = very neat, 1 = loose, 2 = messy")
+    w.add_argument("--slant", type=float, default=6.0, help="forward slant in degrees (0 = upright)")
+    w.add_argument("--letter-space", type=float, default=0.03, help="gap between letters, in letter heights")
+    w.add_argument("--word-space", type=float, default=0.9, help="gap between words, in letter heights")
     w.add_argument("--line-spacing", type=float, default=3.4, help="distance between lines, in letter heights")
     w.add_argument("--seed", type=int, default=None, help="same number = same page every time")
     w.add_argument("--dpi", type=int, default=200)
